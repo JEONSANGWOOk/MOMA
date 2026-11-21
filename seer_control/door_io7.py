@@ -91,6 +91,36 @@ class DoorIO7:
     def release(self,follower):
         self.engaged=False;self.rotation=None;self.stamp=None;self.wait_roller=None;self.wait_stamp=None;self.roller_position=None;self.roller_time=None
         follower.detach();follower._roller_previous=None;follower._roller_stamp=None
+    def sync_hook_contact(self,follower,hook,minimum=0.):
+        name=next((n for n in follower.angles if n.endswith(':1')),None)
+        if name is None or hook is None or len(hook)!=3 or not all(math.isfinite(v) for v in hook):return
+        door=follower.doors[name];anchor=door.get('hook_anchor')
+        if anchor is None:return
+        pivot=door['pivot'];x,y=hook[0]-pivot[0],hook[1]-pivot[1];radius=math.hypot(x,y)
+        if not .05<radius<.6 or abs(hook[2]-anchor[2])>.03:return
+        before=follower.angles[name];theta=-before*door['sign']
+        normal=math.sin(theta)*x+math.cos(theta)*y+pivot[1]-anchor[1]
+        if normal<=.001:return
+        offset=anchor[1]-pivot[1]
+        if abs(offset)>=radius:return
+        phi=math.atan2(y,x);beta=math.asin(offset/radius);candidates=[]
+        for branch in (beta,math.pi-beta):
+            for turns in (-1,0,1):
+                angle=(phi-branch+turns*2*math.pi)*door['sign']
+                if 0<=angle<=min(self.hook_motion,follower.max_angle):candidates.append(angle)
+        if not candidates:return
+        target=min(candidates,key=lambda a:abs(a-before))
+        # Only a small correction at an already latched hook contact. Large
+        # disagreement is a placement issue, not permission to fling the leaf.
+        if abs(target-before)<=math.radians(5):
+            follower.angles[name]=max(minimum,target);self.status='후크 접촉면 동기화 · 손잡이 관통 보정'
+
+    def advance_opening(self,follower,name,target,dt):
+        # Keep the full target; limit only visible travel per frame. Subsequent
+        # frames can catch up even when the next measured pose is unchanged.
+        if not 0<dt<=.5:return
+        before=follower.angles[name]
+        follower.angles[name]=max(before,min(target,before+math.radians(120)*min(dt,.1)))
     def roller_plane_target(self,follower,name,roller,closing=False):
         door=follower.doors[name];plane=door.get('roller_plane_y')
         if roller is None or plane is None:return None
@@ -119,9 +149,10 @@ class DoorIO7:
         p=follower.doors[name]['pivot'];a=(previous[0]-p[0],previous[1]-p[1]);b=(roller[0]-p[0],roller[1]-p[1])
         if min(math.hypot(*a),math.hypot(*b))<.05:return
         delta=math.atan2(a[0]*b[1]-a[1]*b[0],a[0]*b[0]+a[1]*b[1])*follower.doors[name]['sign']
-        if (closing and delta>=0) or (not closing and delta<=0):return
+        if closing and delta>=0:return
+        if not closing and delta<=0 and follower.doors[name].get('roller_plane_y') is None:return
         # Reject telemetry jumps rather than letting them fling the door.
-        if abs(delta)>math.radians(15):return
+        if abs(delta)>math.radians(45 if not closing and follower.doors[name].get('roller_plane_y') is not None else 15):return
         if closing and follower.doors[name].get('roller_plane_y') is not None:
             plane=follower.doors[name]['roller_plane_y']-p[1]-follower.roller_radius
             radius=math.hypot(*b)
@@ -144,8 +175,14 @@ class DoorIO7:
             target=self.roller_plane_target(follower,name,roller)
             if target is None:return
             before=follower.angles[name]
-            # Advance only by the current roller travel; no distant branch snap.
-            follower.angles[name]=min(math.radians(self.roller_target),before+max(0.,min(abs(delta),target-before)))
+            # Follow the absolute tangent, including radial travel. Integrating
+            # only polar delta loses this correction and leaves the roller inside
+            # the moving leaf. Reject distant branches and telemetry jumps.
+            if target<before:return
+            old_target=self.roller_plane_target(follower,name,previous)
+            if old_target is None or abs(target-old_target)>math.radians(45):
+                self.status='롤러 접선 불연속 · 설비 정렬 확인';return
+            self.advance_opening(follower,name,min(math.radians(self.roller_target),target),now-stamp)
             follower.active=name;follower.contact_mode='open-angle'
             self.status='롤러 앞면 도달 후 연속 추가 열기';return
         budget=abs(delta)
@@ -165,7 +202,11 @@ class DoorIO7:
         self.status='롤러 표면 밀착 '+('닫기' if closing else '열기')+' · 실제 이동량 제한'
 
     def update(self,follower,hook,roller,rotation,now,on,tool):
+        hook_before=dict(follower.angles)
         self._update(follower,hook,roller,rotation,now,on,tool)
+        if self.measured_rotation and on is True and self.phase=='hook' and self.engaged:
+            left=next((n for n in follower.angles if n.endswith(':1')),None)
+            self.sync_hook_contact(follower,hook,hook_before.get(left,0.))
         if getattr(self,'audit_folder',None) is None:return
         try:self._record(follower,hook,roller,rotation,now,on,tool)
         except (OSError,ValueError,TypeError) as error:self.audit_error=str(error)
@@ -266,13 +307,14 @@ class DoorIO7:
         elif self.measured_rotation and self.phase=='roller' and roller is not None:
             self.follow_roller_surface(follower,left,roller,now);return
         else:
+            sample_dt=now-self.stamp if self.stamp is not None else 0.
             delta=twist_delta(rotation,self.rotation,follower.doors[left]['sign'])
             if self.measured_rotation and self.phase=='hook' and hook is not None:
                 old=getattr(self,'hook_position',None);self.hook_position=tuple(hook)
                 if old is not None:
                     pivot=follower.doors[left]['pivot'];a=(old[0]-pivot[0],old[1]-pivot[1]);b=(hook[0]-pivot[0],hook[1]-pivot[1])
                     delta=math.atan2(a[0]*b[1]-a[1]*b[0],a[0]*b[0]+a[1]*b[1])*follower.doors[left]['sign']
-                    if abs(delta)>math.radians(15):return
+                    if min(math.hypot(*a),math.hypot(*b))<.05 or abs(delta)>math.radians(45) or not 0<sample_dt<=.5:return
             if not math.isfinite(delta):self.status='유효한 회전값 대기';return
             # Accumulate signed motion; small reversals do not release or
             # repeatedly add positive jitter. Telemetry gaps keep the anchor.
@@ -282,7 +324,9 @@ class DoorIO7:
             span=self.hook_motion if self.phase=='hook' else self.roller_motion
             available=max(0.,maximum-self.start)
             value=min(maximum,self.start+max(0.,self.progress)) if self.measured_rotation else self.start+available*max(0.,min(1.,self.progress/max(1e-9,span)))
-            follower.angles[left]=min(follower.max_angle,max(follower.angles[left],value))
+            if self.measured_rotation and self.phase=='hook' and hook is not None:
+                self.advance_opening(follower,left,min(follower.max_angle,value),sample_dt)
+            else:follower.angles[left]=min(follower.max_angle,max(follower.angles[left],value))
         follower.active=left;follower.contact_mode='hook' if self.phase=='hook' else 'open-angle'
         self.status=('DO7 ON · 실제 회전 1:1 추종 · 추가 각도 확대 없음' if self.measured_rotation else 'DO7 ON · '+('후크 고정 추종 0~60°' if self.phase=='hook' else f'롤러 고정 추종 60~{self.roller_target:g}°')+' · 접촉 해제 안 함')
 
@@ -312,7 +356,8 @@ def configured_controller(view):
         from .app import USER_DIR
         from .marker_placement import scope
         data=json.loads((USER_DIR/'do7_angle_profile.json').read_text(encoding='utf-8'))
-        if data.get('scope',{}).get('base')!=scope(view.app,view):return DoorIO7(roller_target=160.,measured_rotation=True)
+        if data.get('scope',{}).get('base')!=scope(view.app,view):
+            controller=DoorIO7(roller_target=160.,measured_rotation=True);controller.audit_folder=USER_DIR/'do7_cycles';return controller
         controller=DoorIO7(data['hook_motion'],data['roller_motion'] if data.get('roller_contact_gated') else 100.,data.get('roller_target',160.),data.get('closing_motion',150.),measured_rotation=True,closing_speed=data.get('closing_speed',40.))
         controller.audit_folder=USER_DIR/'do7_cycles'
         return controller

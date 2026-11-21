@@ -21,14 +21,20 @@ class IsaacMirror:
         client=Path(os.environ.get('MOMA_MIRROR_CLIENT',globals().get('__file__','tools/isaac_mirror/isaac_live_view.py')))
         spec=importlib.util.spec_from_file_location('moma_pose_timeline',client.with_name('pose_timeline.py'))
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        self.pose_timeline=module.PoseTimeline(.08);self.render_configured=False
+        self.pose_timeline=module.PoseTimeline(.06);self.render_configured=False
+        camera_spec=importlib.util.spec_from_file_location('moma_viewport2_camera',client.with_name('viewport2_camera.py'))
+        self.saved_camera=importlib.util.module_from_spec(camera_spec);camera_spec.loader.exec_module(self.saved_camera)
+        self.saved_camera_restored_stage=None;self.saved_camera_check=0.
+        hinge_spec=importlib.util.spec_from_file_location('moma_hinge_interpolation',client.with_name('hinge_interpolation.py'))
+        self.hinge_interpolation=importlib.util.module_from_spec(hinge_spec);hinge_spec.loader.exec_module(self.hinge_interpolation)
+        self.door_rest={}
         self.configure_rendering()
         self.url=url.rstrip('/');self.stop_event=threading.Event();self.pending=queue.Queue(maxsize=1)
         self.stage=None;self.session=None;self.transforms={};self.targets={};self.last_sequence=None
         self.last_frame_at=0.;self.last_tick=time.monotonic();self.last_warning=0.;self.todo=[];self.geometry={}
         self.map_revision=None;self.framed=False;self.lidar=[]
         self.ready=threading.Event();self.heartbeat_at=0.
-        self.physics_enabled=os.environ.get('MOMA_DOOR_PHYSICS')=='1';self.physics=None;self.physics_fault=False;self.instances={}
+        self.physics_enabled=os.environ.get('MOMA_DOOR_PHYSICS')=='1';self.physics=None;self.physics_fault=False;self.instances={};self.authored_poses={};self.visibility={}
         # Default to the desktop's contact-estimated door pose. Dynamic doors
         # are opt-in because they cannot guarantee exact live-mirror motion.
         from pathlib import Path
@@ -59,7 +65,7 @@ class IsaacMirror:
             viewport.resolution_scale=1.
             viewport.resolution=(1920,1080)
             self.render_configured=True
-            print('[MOMA mirror] 1080p / DLSS Quality / motion blur off; shared 80ms pose interpolation.')
+            print('[MOMA mirror] 1080p / DLSS Quality / motion blur off; shared 60ms pose interpolation.')
         except Exception as error:
             self.render_configured=True
             print('[MOMA mirror] Viewport resolution setup unavailable:',error)
@@ -124,9 +130,9 @@ class IsaacMirror:
         # Only the mirror subtree is owned by this script; leave other user assets intact.
         if stage.GetPrimAtPath(self.ROOT):stage.RemovePrim(self.ROOT)
         self.pose_timeline.clear()
-        self.stage=stage;self.session=session;self.transforms={};self.targets={};self.todo=[];self.geometry={}
+        self.stage=stage;self.session=session;self.transforms={};self.targets={};self.todo=[];self.geometry={};self.door_rest={}
         self.last_sequence=None;self.map_revision=None;self.framed=False;self.lidar=[]
-        self.physics=None;self.physics_fault=False;self.instances={}
+        self.physics=None;self.physics_fault=False;self.instances={};self.authored_poses={};self.visibility={}
         UsdGeom.Xform.Define(stage,self.ROOT)
     def draw_points(self,path,points,color,width,z):
         shape=UsdGeom.Points.Define(self.stage,self.ROOT+path)
@@ -236,7 +242,16 @@ class IsaacMirror:
                 self.last_sequence=key;self.last_frame_at=now
                 self.instances={entry['id']:entry for entry in frame['instances']}
                 self.targets={entry['id']:self.matrix(entry['matrix']) for entry in frame['instances']}
-                self.pose_timeline.push(now,self.targets)
+                timeline_poses=dict(self.targets)
+                for name,row in self.instances.items():
+                    door=row.get('door')
+                    if not door:continue
+                    body=self.matrix(door['body_world'])
+                    rest=self.targets[name]*body.GetInverse()
+                    self.door_rest[name]=[[float(rest[j][i]) for j in range(4)] for i in range(4)]
+                    timeline_poses['__hinge_'+name]=self.matrix(door['hinge_world'])
+                    timeline_poses['__angle_'+name]=float(door['target_angle_deg'])
+                self.pose_timeline.push(now,timeline_poses)
                 self.geometry=manifest['geometry']
                 self.draw_map(manifest.get('map',{}))
                 self.lidar=frame.get('lidar',[])
@@ -281,21 +296,50 @@ class IsaacMirror:
         if self.transforms and not self.todo and not self.physics_fault:self.ready.set()
         before_poses,after_poses,alpha=self.pose_timeline.sample(now)
         for name,op in self.transforms.items():
-            if self.physics is not None and name in self.physics.door_ids:
-                UsdGeom.Imageable(op.GetAttr().GetPrim()).MakeInvisible();continue
-            UsdGeom.Imageable(op.GetAttr().GetPrim()).MakeVisible() if name in self.targets else UsdGeom.Imageable(op.GetAttr().GetPrim()).MakeInvisible()
-            if name not in self.targets:continue
+            visible=name in self.targets and not (self.physics is not None and name in self.physics.door_ids)
+            if self.visibility.get(name)!=visible:
+                imageable=UsdGeom.Imageable(op.GetAttr().GetPrim())
+                imageable.MakeVisible() if visible else imageable.MakeInvisible()
+                self.visibility[name]=visible
+            if not visible:continue
             target=after_poses.get(name,self.targets[name])
             current=before_poses.get(name,target)
+            if name in self.door_rest and '__hinge_'+name in after_poses:
+                # USD row transforms include a pivot offset. Interpolating that
+                # translation independently makes a fixed hinge slide through
+                # the tool between otherwise correct contact samples.
+                hk='__hinge_'+name;ak='__angle_'+name
+                h0=before_poses.get(hk,after_poses[hk]);h1=after_poses[hk]
+                angle0=before_poses.get(ak,after_poses[ak]);angle1=after_poses[ak]
+                if h0==h1:hinge=h1
+                else:
+                    ha,hb=Gf.Transform(h0),Gf.Transform(h1);ht=Gf.Transform()
+                    ht.SetTranslation(ha.GetTranslation()*(1-alpha)+hb.GetTranslation()*alpha)
+                    ht.SetScale(ha.GetScale()*(1-alpha)+hb.GetScale()*alpha)
+                    ht.SetRotation(Gf.Rotation(Gf.Slerp(alpha,ha.GetRotation().GetQuat(),hb.GetRotation().GetQuat())))
+                    hinge=ht.GetMatrix()
+                hinge_rows=[[float(hinge[j][i]) for j in range(4)] for i in range(4)]
+                matrix=self.matrix(self.hinge_interpolation.compose(hinge_rows,angle0+(angle1-angle0)*alpha,self.door_rest[name]))
+                if self.authored_poses.get(name)!=matrix:
+                    op.Set(matrix);self.authored_poses[name]=matrix
+                continue
+            if current==target and self.authored_poses.get(name)==target:continue
             a,b=Gf.Transform(current),Gf.Transform(target)
             if (a.GetTranslation()-b.GetTranslation()).GetLength()>1.:
-                op.Set(target);continue
+                op.Set(target);self.authored_poses[name]=target;continue
             transform=Gf.Transform()
             transform.SetTranslation(a.GetTranslation()*(1-alpha)+b.GetTranslation()*alpha)
             transform.SetScale(a.GetScale()*(1-alpha)+b.GetScale()*alpha)
             transform.SetRotation(Gf.Rotation(Gf.Slerp(alpha,a.GetRotation().GetQuat(),b.GetRotation().GetQuat())))
-            op.Set(transform.GetMatrix())
+            matrix=transform.GetMatrix()
+            if self.authored_poses.get(name)!=matrix:
+                op.Set(matrix);self.authored_poses[name]=matrix
         self.frame_scene()
+        if self.saved_camera_restored_stage is not self.stage and now-self.saved_camera_check>1.:
+            self.saved_camera_check=now
+            try:
+                if self.saved_camera.restore(self.stage):self.saved_camera_restored_stage=self.stage
+            except Exception as error:print('[MOMA] Viewport 2 restore failed:',error)
 
 
 if '_MOMA_MIRROR' in globals():_MOMA_MIRROR.close()

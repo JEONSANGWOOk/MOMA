@@ -145,7 +145,7 @@ class WorldView3D(tk.Canvas):
             if self._real_door_follower:self._real_door_follower.detach()
             self.real_door_status='문 추정 대기 · LiDAR 설비 배치를 먼저 확정하세요'
             return
-        if getattr(self,'marker_placement',{}).get('mode')=='hook_teaching':
+        if getattr(self,'marker_placement',{}).get('mode')=='hook_teaching' or (getattr(self,'marker_placement',{}).get('mode')=='trajectory_registered' and getattr(self,'marker_placement',{}).get('teaching_sha256')):
             from .door_teaching import apply_taught_hinge
             if apply_taught_hinge(self):self._real_door_key=None
         key=(bool(self.app.real),id(self.cad_asset),tuple(self.cad_origin),self.scales['cad'],id(self.arm_asset),id(self.tool_asset),tuple(self.mount))
@@ -202,8 +202,13 @@ class WorldView3D(tk.Canvas):
             self._door_io7.update(follower,io_tip,io_roller,io_rotation,time.monotonic(),signal,tool)
             # Resolve display interference only after the roller has contacted
             # the door. OFF and approach phases must never drag the door open.
-            self._door_clearance_status=''
-            if fresh and tip is not None:
+            # With measured rotation, clearance is a visual diagnostic only.
+            # Keep contact following every frame, but bound the expensive mesh
+            # diagnostic to 5 Hz. Legacy resolving mode still runs every frame.
+            clearance_now=time.monotonic()
+            diagnostic_due=(not self._door_io7.measured_rotation or clearance_now-getattr(self,'_clearance_checked_at',0)>=.2)
+            if fresh and tip is not None and diagnostic_due:
+                self._clearance_checked_at=clearance_now;self._door_clearance_status=''
                 from .door_clearance import DoorClearance,robot_boxes
                 clearance_key=(id(self.cad_asset),self.scales['cad'],tuple(tuple(p['pivot']) for p in self.cad_asset.door_parts))
                 if getattr(self,'_door_clearance_key',None)!=clearance_key:
@@ -468,8 +473,11 @@ class WorldView3D(tk.Canvas):
         if self.layers['점군'].get():
             cloud=getattr(model,'cloud',[])
             # Map points belong to the scene depth buffer, not the Tk label overlay.
-            for x,y in cloud[::max(1,len(cloud)//1200)]:
-                lines.append(((x-.008,y,.008),(x+.008,y,.008),'#687a8b',2,'world_cloud'))
+            for x,y in cloud[::max(1,len(cloud)//5000)]:
+                lines.append(((x-.018,y,.008),(x+.018,y,.008),'#687a8b',2,'world_cloud'))
+            from .map_outline import large_obstacle_outline
+            for a,b in large_obstacle_outline(model):
+                lines.append(((*a,.015),(*b,.015),'#344b60',3,'world_cloud'))
         if self.layers['경로'].get() and self.app.layers['경로'].get():
             for goal in (self.app.sim.skipped_goals if not self.app.real else []):
                 if goal not in model.nodes:continue
@@ -515,6 +523,11 @@ class WorldView3D(tk.Canvas):
                     for y in (-breadth*.5,breadth*.5):
                         add_faces(cylinder(.12,.065),multiply(world,transform((x,y,.12),(math.pi/2,0,0))),'#344354','world_amr')
                 lines.append((point(world,(0,0,.46)),point(world,(length*.65,0,.46)),'#e76158',3,'world_heading'))
+        from .panel_tray import geometry as tray_geometry,slots as tray_slots
+        tray_supports=tray_slots(world)
+        if self.layers['AMR'].get():
+            for name,geometry,local,color in tray_geometry():
+                add_faces(geometry,multiply(world,local),color,'world_panel_tray_'+name)
         values=self._arm_positions(arm,measured or {})
         visual=getattr(self,'runtime_visual_joints',{})
         if self.app.real and self.arm_follow.get() and visual and visual.keys()==values.keys():
@@ -588,7 +601,7 @@ class WorldView3D(tk.Canvas):
                         cup=multiply(multiply(link_poses['J6'],transform((0,0,.1))),calibrated)
                 panel_dt=time.monotonic()-getattr(self,'_vacuum_panel_at',time.monotonic())
                 self._vacuum_panel_at=time.monotonic()
-                panel_matrix=self._vacuum_panel.update(signal,cup,panel_matrix,panel['size'],panel_dt)
+                panel_matrix=self._vacuum_panel.update(signal,cup,panel_matrix,panel['size'],panel_dt,supports=tray_supports)
                 texts.append((point(panel_matrix,(0,0,.03)),self._vacuum_panel.status,'#126b91'))
             panel_width,panel_depth,thickness=panel['size']
             add_faces(box(panel['size']),panel_matrix,'#aab8c5','world_sim_panel_frame')
@@ -636,16 +649,6 @@ class WorldView3D(tk.Canvas):
         for p,label,color in texts:
             projected=self.camera.project(p,width,height)
             if projected and 0<projected[0]<width and 0<projected[1]<height:self.create_text(*projected[:2],text=label,fill=color,font=(self.app.font,8,'bold'),tags='world_label')
-        if not getattr(self.app,'exhibit_active',False):
-            interaction='재배치: 클릭 위치 · 드래그 방향' if self.app.reloc_mode else '클릭 노드 선택 · 더블클릭 이동 · 좌드래그 회전'
-            text=f"3D WORLD · {'REAL' if self.app.real else 'SIM'} · {self.arm_source}\n{interaction} · 우드래그 이동 · 휠 확대"
-            if self.app.real:
-                manual=getattr(self,'manual_real_door_display',None)
-                text+='\n'+('문 표시 · 수동 설정 (실측 아님)' if manual and manual[0] is self.cad_asset else self.real_door_status)
-            item=self.create_text(12,12,anchor='nw',text=text,fill='#28405d',font=(self.app.font,9),tags='world_status')
-            rect=self.bbox(item)
-            if rect:
-                bg=self.create_rectangle(rect[0]-5,rect[1]-4,rect[2]+5,rect[3]+4,fill='#f5f8fc',outline='');self.tag_lower(bg,item)
         if self.app.real and getattr(self.app,'_scenario_archive',None):
             self.app._scenario_archive.capture(self,raw_pose,measured or values)
         self.render_count+=1

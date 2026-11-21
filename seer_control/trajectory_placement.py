@@ -154,8 +154,8 @@ def evaluate(template,frames,origin,with_trace=False):
     grasp_error=0.
     if controller:
         first=next((f for f in frames if f.get('io',{}).get('7') is True),None)
-        grasp_error=math.dist(point(world_to_cad,first['hook']),follower.doors[name]['handle']) if first else float('inf')
-        ok=ok and grasp_error<=.03
+        grasp_error=math.dist(point(world_to_cad,first['hook']),follower.doors[name].get('hook_anchor',follower.doors[name]['handle'])) if first else float('inf')
+        ok=ok and grasp_error<=.01
     score=peak-200*grasp_error+min(counts['hook'],10)+min(counts['roller'],10)+min(counts['close'],10)-min(final,120)*.15
     result=dict(ok=ok,score=score,peak=peak,final=final,hook_peak=hook_peak,roller_peak=roller_peak,contacts=counts,initial_grasp_error_m=grasp_error,signal_driven=controller is not None)
     if with_trace:result['trace']=trace

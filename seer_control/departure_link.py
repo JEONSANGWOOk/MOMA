@@ -45,13 +45,13 @@ class DepartureState:
 class DepartureLink:
     def __init__(self,host,url,scenario):
         self.host=host;p=urlsplit(url);self.base=p.scheme+'://'+p.netloc;self.scenario=scenario
-        self.events=queue.Queue();self.stop=threading.Event();self.nav_sent=threading.Event();self.thread=None;self.success=False
+        self.events=queue.Queue();self.stop=threading.Event();self.nav_sent=threading.Event();self.thread=None;self.success=False;self.return_sent=threading.Event();self.return_error=None
         self.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def start(self):
         self.thread=threading.Thread(target=self.run,daemon=True,name='LM2-LM1-scenarios');self.thread.start()
     def run(self):
         session=PersistentSeerSession(self.host,19204,timeout=2);state=DepartureState();started=time.monotonic()
-        scenario_future=None;scenario_name=None;arrival_pending=False;main3_due=None;main2_started=None
+        scenario_future=None;scenario_name=None;arrival_pending=False;main3_due=None;main2_started=None;main4_started=None;return_requested=False
         try:
             data=session.request(1100)
             speed=math.hypot(float(data['vx']),float(data['vy']))
@@ -73,9 +73,26 @@ class DepartureLink:
                 if scenario_future and scenario_future.done() and scenario_future.exception():
                     raise ValueError(str(scenario_name)+' 실행 실패 또는 결과 미확정 · 후속 실행 차단')
                 if scenario_name=='main3' and scenario_future.done():
-                    self.events.put(('return_lm2','main3 정상 완료 · LM2 복귀 요청'))
-                    self.success=True
-                    self.events.put(('status','main3 정상 종료 응답 · 연동 완료'));return
+                    with self.opener.open(self.base+'/api/moma_status',timeout=3) as response:
+                        validate_runtime_status(json.load(response))
+                    scenario_future=self.scenario.start(self.base,'main4');scenario_name='main4';main4_started=time.monotonic()
+                    self.events.put(('status','main3 완료 · main4 실행 · AMR Tracking OFF 확인 중'))
+                if scenario_name=='main4':
+                    if scenario_future.done() and scenario_future.exception():raise ValueError('main4 실행 실패 · 복귀/다음 회차 차단')
+                    if time.monotonic()-main4_started>60:raise TimeoutError('main4 완료 대기 시간 초과 · 추가 실행 차단')
+                    if not return_requested:
+                        with self.opener.open(self.base+'/api/moma_status',timeout=3) as response:runtime=json.load(response)
+                        validate_runtime_status(runtime)
+                        tracking=runtime['servo'].get('tracking')
+                        if isinstance(tracking,list) and len(tracking)==2 and tracking[1] is False:
+                            self.events.put(('return_lm2','main4 실행과 함께 LM2 복귀 요청'))
+                            return_requested=True
+                        elif time.monotonic()-main4_started>5:raise TimeoutError('main4 AMR Tracking OFF 미확인 · 복귀 요청 차단')
+                    if return_requested and self.return_error:raise ValueError(self.return_error)
+                    if return_requested and self.return_sent.is_set() and scenario_future.done():
+                        self.success=True
+                        self.events.put(('status','main4 정상 종료 · LM2 복귀 도착 확인 대기'));return
+                    self.stop.wait(.1);continue
                 if arrival_pending:
                     if task.get('target_id')!='LM1':raise ValueError('목적지 변경 · main3 대기 폐기')
                     if task.get('task_status') in (5,6):raise ValueError('이동 실패/취소 · main3 대기 폐기')
@@ -115,7 +132,7 @@ def show_departure_link(app,autostart=False):
     status=tk.StringVar(value='LM2 정지 상태에서 실행하세요. 현재 모드의 이동·팔 인터록을 유지합니다.')
     app._departure_link_message='연동 대기'
     ttk.Label(win,text='속도 상승 → main2 / LM1 도착·정지 또는 이동 완료 → 2초 대기 → main3').pack(pady=12)
-    ttk.Label(win,text='main3 정상 완료 후 LM2 자동 복귀 · 실패/취소 시 복귀하지 않음').pack()
+    ttk.Label(win,text='main3 완료 → main4 실행 + LM2 복귀 병행 · 모두 완료 후 다음 회차').pack()
     ttk.Label(win,textvariable=status,wraplength=660).pack(pady=10)
     from .link_start_popup import show_start_popup
     ttk.Button(win,text='Start 팝업 열기',command=lambda:show_start_popup(app)).pack(pady=4)
@@ -171,12 +188,13 @@ def show_departure_link(app,autostart=False):
                 if win.winfo_exists() and kind!='finished':status.set(message)
                 if kind=='return_lm2':
                     try:
-                        if link.stop.is_set() or not app.real or not app.connected or not app.control_enabled:
+                        if link.stop.is_set() or not app.real or not app.connected or not app.control_enabled or not app.studio_arm_safe:
                             raise ValueError('연동 취소 또는 연결/제어 상태 변경 · LM2 복귀 차단')
                         app.target.set('LM2');app.navigate()
-                        app._departure_link_message='main3 완료 · LM2 복귀 이동 요청'
+                        link.return_sent.set()
+                        app._departure_link_message='main4 실행 병행 · LM2 복귀 이동 요청'
                     except Exception as error:
-                        link.success=False
+                        link.success=False;link.return_error=str(error);link.return_sent.set()
                         app._departure_link_message='LM2 복귀 실패: '+str(error)
                         app.log('LINK',app._departure_link_message)
                 if kind=='navigate':

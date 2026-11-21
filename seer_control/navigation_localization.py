@@ -33,29 +33,40 @@ def validate_state(state,seed=None):
     return pose_now
 
 
-def prepare_navigation(client,guard,progress=lambda message:None,timeout=20.,clock=time.monotonic,sleep=time.sleep):
+def prepare_navigation(client,guard,progress=lambda message:None,timeout=20.,clock=time.monotonic,sleep=time.sleep,alignment_check=None,minimum_confidence=.85,seed_refiner=None):
     """2002 -> fresh 1021/1100 samples -> 2003 ACK -> post-check.
 
     Confidence is a controller quality indicator, not a physical accuracy guarantee.
     The current measured pose is the seed; never substitute a destination pose.
     """
+    if type(minimum_confidence) not in (int,float) or not math.isfinite(minimum_confidence) or not .6<=minimum_confidence<=1:
+        raise ValueError('출발 신뢰도 기준은 60~100% 범위여야 합니다.')
     guard()
     map_name=checked(client.query(1300)).get('current_map')
     if not map_name:raise ValueError('현재 로봇 지도 이름 수신이 필요합니다.')
     initial_status=checked(client.query(1021)).get('reloc_status')
     if type(initial_status) is not int or initial_status not in (0,1,3):
         raise ValueError('위치 재추정 상태 API 미지원 또는 기존 재추정 진행 중')
-    seed=validate_state(checked(client.query(1100)))
+    initial=checked(client.query(1100));seed=validate_state(initial)
+    if seed_refiner is not None:
+        corrected=tuple(seed_refiner(initial))
+        if len(corrected)!=3 or any(type(v) not in (int,float) or not math.isfinite(v) for v in corrected):raise ValueError('위치 보정 후보 형식 오류')
+        if math.dist(corrected[:2],seed[:2])>.2 or abs(math.atan2(math.sin(corrected[2]-seed[2]),math.cos(corrected[2]-seed[2])))>math.radians(8):raise ValueError('위치 보정 후보 범위 초과')
+        seed=corrected
     progress('이동 전 실제 위치 재추정 · 2002 요청')
     guard()
     checked(client.command('relocate',dict(x=seed[0],y=seed[1],angle=seed[2])))
-    started=clock();stable=0;stable_since=None;saw_relocating=False
+    started=clock();stable=0;stable_since=None;saw_relocating=False;last_report=-10.;confidence=None
     while clock()-started<timeout:
         guard()
         status=checked(client.query(1021)).get('reloc_status')
         state=checked(client.query(1100));validate_state(state,seed)
         confidence=state.get('confidence',state.get('localization_confidence'))
-        good=(type(confidence) in (int,float) and math.isfinite(confidence) and .85<=confidence<=1.)
+        good=(type(confidence) in (int,float) and math.isfinite(confidence) and minimum_confidence<=confidence<=1.)
+        if clock()-started-last_report>=1.:
+            last_report=clock()-started
+            value=f'{confidence:.1%}' if type(confidence) in (int,float) and math.isfinite(confidence) else '미수신'
+            progress(f'위치 재추정 확인 · 신뢰도 {value} / 출발 기준 {minimum_confidence:.0%} · 상태 {status}')
         if status==0:raise ValueError('로봇 위치 재추정 실패 · 출발 차단')
         if status==2:saw_relocating=True
         # Poll sooner without accepting ACK or a single quality sample as success.
@@ -69,17 +80,24 @@ def prepare_navigation(client,guard,progress=lambda message:None,timeout=20.,clo
             stable=0;stable_since=None
         if stable>=3 and clock()-stable_since>=.2-1e-9:break
         sleep(.1)
-    else:raise TimeoutError('위치 재추정 시간 초과 또는 정합 불충분 · 출발 차단')
+    else:
+        value=f'{confidence:.1%}' if type(confidence) in (int,float) and math.isfinite(confidence) else '미수신'
+        raise TimeoutError(f'위치 재추정 대기 시간 초과 · 신뢰도 {value} / 기준 {minimum_confidence:.0%} · 출발 차단')
     guard()
     if checked(client.query(1300)).get('current_map')!=map_name:
         raise ValueError('위치 재추정 중 지도 변경 · 출발 차단')
+    if alignment_check is not None:
+        progress('실제 재추정 완료 · 원본 지도/라이다 정합 검증')
+        alignment_check(state)
+    guard()
     checked(client.command('confirm_loc',{}))
     guard()
     if checked(client.query(1021)).get('reloc_status')!=1:
         raise ValueError('위치 확정 후 상태 확인 실패 · 출발 차단')
     final=checked(client.query(1100));validate_state(final,seed)
     confidence=final.get('confidence',final.get('localization_confidence'))
-    if type(confidence) not in (int,float) or not math.isfinite(confidence) or not .85<=confidence<=1.:
+    if type(confidence) not in (int,float) or not math.isfinite(confidence) or not minimum_confidence<=confidence<=1.:
         raise ValueError('위치 확정 후 신뢰도 저하 · 출발 차단')
+    if alignment_check is not None:alignment_check(final)
     guard();progress('위치 재추정·정합 확인 완료 · 이동 허용')
     return dict(map_name=map_name,pose=pose(final),confidence=confidence)

@@ -47,7 +47,7 @@ class SimRuntimeTests(unittest.TestCase):
         app,callbacks=app_fixture()
         state=NS(x=1.,y=0.,speed=0.,last_node='LM2',target='',stopped=False)
         app.sim=NS(state=state,route=[]);app.map=NS(nodes={'LM1':{'x':0,'y':0},'LM2':{'x':1,'y':0}})
-        app.target=Mock()
+        app.target=Mock();app.arm_dev_config.setdefault('programs',{})['main4']=[]
         def navigate():app.sim.route=['LM1'];state.target='LM1'
         app.navigate=navigate;calls=[];clock=[0.]
         def run(url,name):
@@ -59,6 +59,8 @@ class SimRuntimeTests(unittest.TestCase):
             app.sim.route=[];state.last_node='LM1';state.speed=0.;clock[0]=1.;link.tick()
             clock[0]=2.9;link.tick();self.assertEqual(len(calls),1)
             clock[0]=3.;link.tick();self.assertEqual([c[0] for c in calls],['main2','main3'])
+            link.tick();self.assertTrue(link.active)
+            self.assertEqual([c[0] for c in calls],['main2','main3','main4'])
             link.tick();self.assertFalse(link.active)
             self.assertEqual(app.target.set.call_args_list[-1].args,('LM2',))
             self.assertEqual(app.target.set.call_count,2)

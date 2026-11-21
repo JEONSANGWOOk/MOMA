@@ -103,3 +103,11 @@ class RecordingTests(unittest.TestCase):
         app._spatial_save.assert_not_called()
 
 if __name__=='__main__':unittest.main()
+
+class HookContactAnchorFitTests(unittest.TestCase):
+    def test_grasp_error_uses_tcp_contact_anchor_not_handle_volume_centre(self):
+        data,doors=fixture_trace()
+        doors[0]['hook_anchor']=data['frames'][0]['hook']
+        for i,row in enumerate(data['frames']):row['io']={'7':i==0}
+        metrics=evaluate(SurfaceDoorFollower(doors),data['frames'],[0]*6)
+        self.assertAlmostEqual(metrics['initial_grasp_error_m'],0.)

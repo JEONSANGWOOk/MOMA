@@ -57,6 +57,22 @@ def _obb_intersects_mesh(box,mesh_inverse,tree,margin=.003):
     return False
 
 
+def _tool_collision_components(asset):
+    """Use named CAD parts, never color-batched rendering meshes, for contact."""
+    from .geometry3d import identity
+    bounds=getattr(asset,'collision_component_bounds',{})
+    if bounds:
+        return [(name,identity(),tuple((a+b)/2 for a,b in zip(lo,hi)),
+                 tuple(max(.002,b-a) for a,b in zip(lo,hi))) for name,(lo,hi) in bounds.items()]
+    result=[]
+    for index,(faces,local,_color) in enumerate(getattr(asset,'links',{}).get('base_link',())):
+        if not faces:continue
+        vertices=[p for face in faces for p in face]
+        lo=[min(p[i] for p in vertices) for i in range(3)];hi=[max(p[i] for p in vertices) for i in range(3)]
+        result.append((f'unnamed component {index}',local,tuple((a+b)/2 for a,b in zip(lo,hi)),tuple(max(.002,b-a) for a,b in zip(lo,hi))))
+    return result
+
+
 class SpatialMixin:
     def _spatial_build(self,toolbar,viewport):
         self.view_mode=tk.StringVar(value='2D');self.camera_view=tk.StringVar(value='사선');self.projection_view=tk.StringVar(value='원근')
@@ -215,24 +231,22 @@ class SpatialMixin:
         if simulator.state in ('RUNNING','PAUSED') or (getattr(self,'studio_runner',None) and self.studio_runner.active):raise ValueError('Stop the current arm or mission task first.')
         if getattr(self.sim,'route',[]):raise ValueError('Stop AMR navigation before running this motion.')
         if view._hook_demo:raise ValueError('The door hook motion is already running.')
+        if getattr(simulator.physics,'held',None) and simulator.physics.held.get('name')=='SIM phone panel':
+            simulator.physics.held=None
+            simulator.physics.objects=[o for o in simulator.physics.objects if o.get('name')!='SIM phone panel']
+            view.panel_pick=None
         if len(simulator.q)!=6 or any(j['type'] not in ('revolute','continuous') for j in simulator.kin.joints):raise ValueError('A six-axis revolute SIM arm is required.')
         doors={part.get('name',''):part for part in getattr(view.cad_asset,'door_parts',())}
         left=next((part for name,part in doors.items() if name.endswith(':1')),None)
         right=next((part for name,part in doors.items() if name.endswith(':2')),None)
         if left is None or right is None:raise ValueError('Could not find both front SIMPLE_WHOLE doors.')
+        self._spatial_place_cell_at_lm6({'force':True})
         cad_world=transform(view.cad_origin[:3],view.cad_origin[3:]);cad_theta=float(view.cad_origin[5])
         self._spatial_sync_cad_lidar()
         from .arm_physics import inverse
         cad_rotation=transform((0.,0.,0.),view.cad_origin[3:])
         door_mesh_trees={door['name']:_build_triangle_bvh(list(door['asset'].faces)+list(getattr(door['asset'],'transparent_faces',()))) for door in (left,right)}
-        tool_components=[]
-        tool_names=list(getattr(view.tool_asset,'component_faces',{}))
-        for index,(faces,local,_color) in enumerate(getattr(view.tool_asset,'links',{}).get('base_link',())):
-            if not faces:continue
-            points=[p for face in faces for p in face]
-            lo=[min(p[i] for p in points) for i in range(3)];hi=[max(p[i] for p in points) for i in range(3)]
-            center=tuple((a+b)/2 for a,b in zip(lo,hi));size=tuple(max(.002,b-a) for a,b in zip(lo,hi))
-            tool_components.append((tool_names[index] if index<len(tool_names) else f'tool component {index+1}',local,center,size))
+        tool_components=_tool_collision_components(view.tool_asset)
         def rotation_angles(desired,base_theta):
             mount_rotation=multiply(transform((0.,0.,0.),(0.,0.,base_theta)),transform((0.,0.,0.),view.mount[3:]))
             relative=multiply(inverse(mount_rotation),desired)
@@ -287,7 +301,7 @@ class SpatialMixin:
                                     swing=multiply(multiply(transform(pivot),axis_rotation((0.,0.,1.),angle)),transform(tuple(-v for v in pivot)))
                                     if math.dist(contact_center,point(cad_world,point(swing,contact)))<=.03:continue
                             valid=False;break
-                        if valid and active_tool_point==(0.,-.14714,.148):
+                        if valid:
                             from .arm_physics import obb,separation
                             local_poses=simulator.kin.asset.link_transforms(simulator.kin.positions(solution));tool_link=simulator.kin.tip
                             tool_root=multiply(local_poses[tool_link],transform((0.,0.,.1)))
@@ -372,15 +386,7 @@ class SpatialMixin:
             arm_world=multiply(transform((base[0],base[1],0.),(0.,0.,base[2])),transform(view.mount[:3],view.mount[3:]))
             arm_inverse=inverse(arm_world);obstacles=[]
             active_part=next((d for d in (left,right) if d['name']==active_door),None)
-            components=[]
-            tool_visuals=getattr(view.tool_asset,'links',{}).get('base_link',())
-            tool_names=list(getattr(view.tool_asset,'component_faces',{}))
-            for index,(faces,local,_color) in enumerate(tool_visuals):
-                if not faces:continue
-                points=[p for face in faces for p in face]
-                lo=[min(p[i] for p in points) for i in range(3)];hi=[max(p[i] for p in points) for i in range(3)]
-                center=tuple((a+b)/2 for a,b in zip(lo,hi));size=tuple(max(.002,b-a) for a,b in zip(lo,hi))
-                components.append((tool_names[index] if index<len(tool_names) else f'tool component {index+1}',local,center,size))
+            components=_tool_collision_components(view.tool_asset)
             for door in (left,right):
                 faces=list(door['asset'].faces)+list(getattr(door['asset'],'transparent_faces',()))
                 vertices=[p for face in faces for p in face]
@@ -417,7 +423,10 @@ class SpatialMixin:
                 radius=math.sqrt(sum(v*v for v in bounds[2]))
                 obstacle_boxes.append((obstacle,bounds,radius))
             collision_detail=['arm link']
+            start_z=simulator.kin.fk(start_q)[2][3];goal_z=simulator.kin.fk(goal_q)[2][3]
+            height_min=min(start_z,goal_z)-.03;height_max=max(start_z,goal_z)+.03
             def clear(q):
+                if not height_min<=simulator.kin.fk(q)[2][3]<=height_max:return False
                 risks,_near=physics.contacts(q)
                 contact=contact_local
                 if contact is None and active_part is not None:
@@ -465,6 +474,9 @@ class SpatialMixin:
                 phase='fold/stow' if fixed_angles is not None else f'{active_door} contact'
                 if not clear(start_q):raise ValueError(f'The start arm pose intersects the fixture during {phase}: {collision_detail[0]}, base={base}, joints={[round(v, 3) for v in start_q]}.')
                 if not clear(goal_q):raise ValueError(f'The target arm pose intersects the fixture during {phase}: {collision_detail[0]}, base={base}, joints={[round(v, 3) for v in goal_q]}.')
+                from .cartesian_preview import straight_joint_path
+                linear=straight_joint_path(simulator.kin,start_q,goal_q,edge_clear)
+                if linear is not None:return linear
                 if edge_clear(start_q,goal_q):return [list(start_q),list(goal_q)]
                 ranges=[(joint['lower'],joint['upper']) if joint['type']!='continuous' else (-math.pi,math.pi) for joint in simulator.kin.joints]
                 def extend(tree,target):
@@ -501,14 +513,14 @@ class SpatialMixin:
         # requiring last_node=LM6 or any specific navigation route history.
         if math.hypot(start_x-lm6_x,start_y-lm6_y)>.08:
             raise ValueError(f'AMR has not settled at LM6: current pose is ({start_x:.3f}, {start_y:.3f}), node is ({lm6_x:.3f}, {lm6_y:.3f}). The door sequence needs the measured position within 0.08 m; wait for localization to settle, then retry.')
-        if abs(math.atan2(math.sin(theta),math.cos(theta)))>math.radians(4):raise ValueError('Stop at LM6 facing east along the node route before starting.')
-        if abs(start_y-lm6_y)>.01:raise ValueError('The AMR must be on the LM6 straight-lane centerline.')
         # Approach from the centered LM6 dock. The DD base backs straight
         # along the LM6-LM7 lane while the left leaf opens, without strafe.
         left_base=(lm6_x-.20,lm6_y,0.);left_open_end_x=lm6_x-.60
         right_base=(lm6_x+.30,lm6_y,0.)
         stow_q=[0.,-math.pi/2,math.pi/2,-math.pi/2,-math.pi/2,0.]
-        left_paths=plan_door(left,simulator.q,lambda degrees:(left_base[0]+(left_open_end_x-left_base[0])*max(0.,(degrees-20.)/100.),left_base[1],0.),orientation_ratio=1.,mirror_hook=True,avoid_door=right)
+        # Keep the TCP on the hinge/contact arc, but rotate the tool only
+        # 84 degrees for a 120-degree left opening (previously 120 degrees).
+        left_paths=plan_door(left,simulator.q,lambda degrees:(left_base[0]+(left_open_end_x-left_base[0])*max(0.,(degrees-20.)/100.),left_base[1],0.),orientation_ratio=0.7,mirror_hook=True,avoid_door=right)
         left_end_base=left_paths[-1][2]
         stow_base=(left_end_base[0]-.20,left_end_base[1],0.)
         stow_candidates=(stow_q,[0.,-1.75,1.35,-1.35,-1.45,0.],[0.,-1.30,1.25,-1.50,-1.55,0.],
@@ -532,26 +544,19 @@ class SpatialMixin:
             lo=[min(p[i] for p in points) for i in range(3)];hi=[max(p[i] for p in points) for i in range(3)]
             return (lo[0]-.018,lo[1]-.018,lo[2]+.30*(hi[2]-lo[2]))
         def endeffector_roller_geometry():
-            components=getattr(view.tool_asset,'component_faces',{})
-            visuals=getattr(view.tool_asset,'links',{}).get('base_link',())
-            for (name,_count),(faces,_local,_color) in zip(components.items(),visuals):
-                if 'Polymer_ROECRHA50-10-30-T5' not in name:continue
-                points=[p for face in faces for p in face]
-                if not points:break
-                lo=[min(p[i] for p in points) for i in range(3)];hi=[max(p[i] for p in points) for i in range(3)]
-                center=tuple((a+b)/2 for a,b in zip(lo,hi));size=tuple(max(.002,b-a) for a,b in zip(lo,hi))
-                return center,size
+            for name,_local,center,size in _tool_collision_components(view.tool_asset):
+                if 'Polymer_ROECRHA50-10-30-T5' in name:return center,size
             raise ValueError('Could not find the physical polymer roller in the loaded end-effector GLB.')
         roller_center,roller_size=endeffector_roller_geometry()
         roller_tool_point=(roller_center[0],roller_center[1],roller_center[2]+.1)
         right_contact=frame_push_point(right);right_strategy='roller push'
         def roller_push_base(degrees):
-            if degrees<=92.:x=lm6_x+.30
-            elif degrees<=104.:x=lm6_x+.30+.25*(degrees-92.)/12.
-            else:x=lm6_x+.55+.17*(degrees-104.)/16.
+            x=lm6_x+.30+.42*max(0.,(degrees-60.)/60.)
             return (x,lm6_y,0.)
+        # The roller follows the rail with 78 degrees of tool rotation,
+        # down from 90 degrees; the chassis still drives straight on the lane.
         try:
-            right_paths=plan_door(right,stow_q,roller_push_base,retract=False,orientation_ratio=.5,avoid_door=left,avoid_angle=120.,contact_local=right_contact,contact_tool_point=roller_tool_point)
+            right_paths=plan_door(right,stow_q,roller_push_base,retract=False,orientation_ratio=0.65,avoid_door=left,avoid_angle=120.,contact_local=right_contact,contact_tool_point=roller_tool_point)
         except ValueError as push_error:
             raise ValueError(f'Could not plan the right-door inner-frame roller push: {push_error}') from push_error
         right_contact_spec=dict(local=right_contact,tool_point=roller_tool_point,tool_kind='roller',roller_center=roller_center,roller_size=roller_size)
@@ -590,9 +595,16 @@ class SpatialMixin:
                 base=tuple(a+(b-a)*t for a,b in zip(base0,base1));base=(base[0],base[1],base0[2]+delta_theta*t)
                 angles={name:angles0[name]+(angles1[name]-angles0[name])*t for name in angles0}
                 arm_samples.append((q,base,angles,active))
-        start_base=(start_x,start_y,theta);aligned_base=(start_x,start_y,0.);initial_angles={left['name']:0.,right['name']:0.}
-        append_sweep(list(simulator.q),start_base,initial_angles,list(simulator.q),aligned_base,initial_angles,None)
-        append_sweep(list(simulator.q),aligned_base,initial_angles,list(simulator.q),left_base,initial_angles,None)
+        initial_angles={left['name']:0.,right['name']:0.}
+        previous_base=(start_x,start_y,theta)
+        # Settle the local preview with real DD turns/drives, without teleporting.
+        if math.hypot(start_x-lm6_x,start_y-lm6_y)>1e-6:
+            heading=math.atan2(lm6_y-start_y,lm6_x-start_x)
+            targets=[(start_x,start_y,heading),(lm6_x,lm6_y,heading),(lm6_x,lm6_y,0.)]
+        else:targets=[(lm6_x,lm6_y,0.)]
+        for base in targets+[left_base]:
+            append_sweep(list(simulator.q),previous_base,initial_angles,list(simulator.q),base,initial_angles,None)
+            previous_base=base
         approach=collision_free_approach(list(simulator.q),left_paths[0][0],left_base,left['name'])
         for q0,q1 in zip(approach,approach[1:]):
             append_sweep(q0,left_base,initial_angles,q1,left_base,initial_angles,left['name'])
@@ -626,7 +638,7 @@ class SpatialMixin:
         view.cad_doors_auto.set(False);view.cad_door_hold_angle=None
         view.cad_door_hold_angles={left['name']:0.,right['name']:0.}
         view._hook_demo=dict(segments=motion_segments,index=0,progress=0.,last_tick=time.monotonic(),duration=motion_segments[0][7],left_name=left['name'],right_name=right['name'],chain_panel=True)
-        self.log('SIM',f'Start coordinates confirmed; LM7-to-LM6 route history is not required. DD-safe sequence: left door 120 degrees, then right door 120 degrees using right-door {right_strategy}.')
+        self.log('SIM',f'Start coordinates confirmed; LM7-to-LM6 route history is not required. 직진 AMR 경로 · 양쪽 문 120° · 공구 자세 회전 왼쪽 84° / 오른쪽 78° · {right_strategy}.')
         self._spatial_hook_demo_tick()
 
     def _spatial_run_panel_demo(self):
@@ -643,12 +655,7 @@ class SpatialMixin:
         left=next((d for d in doors if d['name'].endswith(':1')),None);right=next((d for d in doors if d['name'].endswith(':2')),None)
         if left is None or right is None:raise ValueError('Could not find both SIMPLE_WHOLE front doors.')
         door_mesh_trees={d['name']:_build_triangle_bvh(list(d['asset'].faces)+list(getattr(d['asset'],'transparent_faces',()))) for d in (left,right)}
-        tool_names=list(getattr(view.tool_asset,'component_faces',{}));tool_components=[]
-        for index,(faces,local,_color) in enumerate(getattr(view.tool_asset,'links',{}).get('base_link',())):
-            if not faces:continue
-            pts=[p for face in faces for p in face];lo=[min(p[i] for p in pts) for i in range(3)];hi=[max(p[i] for p in pts) for i in range(3)]
-            tool_components.append((tool_names[index] if index<len(tool_names) else f'tool component {index+1}',local,
-                                    tuple((a+b)/2 for a,b in zip(lo,hi)),tuple(max(.002,b-a) for a,b in zip(lo,hi))))
+        tool_components=_tool_collision_components(view.tool_asset)
         if any(float(view.cad_door_hold_angles.get(d['name'],0.))<math.radians(119.) for d in (left,right)):
             raise ValueError('Open both front doors to 120 degrees first.')
         physics=simulator.physics
@@ -925,17 +932,7 @@ class SpatialMixin:
         # The URDF's terminal link is only a TCP proxy. Build collision boxes
         # from every named mesh group in the loaded end-effector assembly so
         # its camera, vacuum head, hook, roller, and housings are all checked.
-        tool_components=[]
-        tool_asset=getattr(view,'tool_asset',None)
-        visuals=getattr(tool_asset,'links',{}).get('base_link',()) if tool_asset is not None else ()
-        component_names=list(getattr(tool_asset,'component_faces',{})) if tool_asset is not None else []
-        for index,(faces,local,_color) in enumerate(visuals):
-            if not faces:continue
-            points=[p for face in faces for p in face]
-            lo=[min(p[i] for p in points) for i in range(3)];hi=[max(p[i] for p in points) for i in range(3)]
-            center=tuple((a+b)/2 for a,b in zip(lo,hi));size=tuple(max(.002,b-a) for a,b in zip(lo,hi))
-            name=component_names[index] if index<len(component_names) else f'end-effector component {index+1}'
-            tool_components.append((name,local,center,size))
+        tool_components=_tool_collision_components(getattr(view,'tool_asset',None))
         if not tool_components:raise ValueError('The loaded end-effector has no component geometry for collision checking.')
         amr_scale=float(view.scales.get('amr',1.));cad_scale=float(view.scales.get('cad',1.))
         scaled_body_center=tuple(v*amr_scale for v in body_center);scaled_body_size=tuple(v*amr_scale for v in body_size)
@@ -1124,6 +1121,9 @@ class SpatialMixin:
     def _spatial_hook_demo_tick(self):
         view=self.world3d;task=view._hook_demo
         if not task or not self.winfo_exists():return
+        if self.real:
+            view._hook_demo=None
+            return
         now=time.monotonic();segment=task['segments'][task['index']]
         q0,base0,angles0,q1,base1,angles1,_active,duration=segment
         elapsed=max(0.,now-task.get('last_tick',now));task['last_tick']=now
@@ -1218,6 +1218,16 @@ class SpatialMixin:
             # loaded arm's six movable joints in radians. SDK feedback wins.
             asset=self.world3d.arm_asset
             names=[j['name'] for j in asset.movable()] if hasattr(asset,'movable') else []
+            from .fr5_readonly_feedback import read as direct_feedback
+            direct=direct_feedback(self,time.monotonic())
+            if direct is not None and len(names)==6:
+                values=direct.get('joints_rad',[])
+                if len(values)==6 and all(type(v) in (int,float) and math.isfinite(v) for v in values):
+                    from .motion_display import JointTimeline
+                    if not hasattr(self,'_direct_joint_timeline'):self._direct_joint_timeline=JointTimeline()
+                    joints=dict(zip(names,values))
+                    self.world3d.runtime_visual_joints=self._direct_joint_timeline.update(names,values,direct.get('sample_monotonic'),time.monotonic(),(direct.get('controller_ip'),direct.get('pid')))
+                    arm=dict(status='REAL',pose='MEASURED',feedback_source='공식 FR5 SDK · 실시간 관절값')
             if not names or not all(name in joints for name in names):
                 runtime=getattr(self,'runtime_arm_feedback',None)
                 if runtime is not None:
@@ -1235,14 +1245,23 @@ class SpatialMixin:
         if not hasattr(self,'studio_config'):return
         view=self.world3d
         self.studio_config['viewer3d']=dict(view=self.view_mode.get(),camera=self.camera_view.get(),projection=self.projection_view.get(),
-            door_io7_enabled=getattr(view,'door_io7_enabled',True),trajectory_placement=getattr(view,'trajectory_placement',{}),marker_placement=getattr(view,'marker_placement',{}),runtime_url=self.studio_config.get('viewer3d',{}).get('runtime_url','http://192.168.30.13:8000/runtime.html'),assembly_version='lm6-wall-parallel-dd-mirrored-hook-20261102',mount=view.mount,cad_origin=view.cad_origin,phone_panel_center=list(getattr(view,'phone_panel_center',SIM_PANEL_CENTER)),equipment_gap_target_m=getattr(view,'equipment_gap_target_m',.21),phone_panel_yaw=getattr(view,'phone_panel_yaw',math.pi/2),phone_panel_pose_version=2,vacuum_display=getattr(view,'vacuum_display_config',self.studio_config.get('viewer3d',{}).get('vacuum_display',{})),wall_height=view.wall_height,cad_doors_auto=view.cad_doors_auto.get(),real_doors_follow=view.real_doors_follow.get(),cad_placement_confirmation=view.cad_placement_confirmation,webcam_doors_enabled=view.webcam_doors_enabled.get(),door_initial_angles=getattr(view,'door_initial_angles',{}),layers={k:v.get() for k,v in view.layers.items()},assets=self.spatial_assets)
+            door_io7_enabled=getattr(view,'door_io7_enabled',True),trajectory_placement=getattr(view,'trajectory_placement',{}),marker_placement=getattr(view,'marker_placement',{}),runtime_url=self.studio_config.get('viewer3d',{}).get('runtime_url','http://192.168.30.13:8000/runtime.html'),assembly_version='lm6-wall-parallel-dd-mirrored-hook-20261102',mount=view.mount,cad_origin=(getattr(self,'_lm6_original_origin',view.cad_origin) if not self.real else view.cad_origin),phone_panel_center=list(getattr(view,'phone_panel_center',SIM_PANEL_CENTER)),equipment_gap_target_m=getattr(view,'equipment_gap_target_m',.21),phone_panel_yaw=getattr(view,'phone_panel_yaw',math.pi/2),phone_panel_pose_version=2,vacuum_display=getattr(view,'vacuum_display_config',self.studio_config.get('viewer3d',{}).get('vacuum_display',{})),wall_height=view.wall_height,cad_doors_auto=view.cad_doors_auto.get(),real_doors_follow=view.real_doors_follow.get(),cad_placement_confirmation=view.cad_placement_confirmation,webcam_doors_enabled=view.webcam_doors_enabled.get(),door_initial_angles=getattr(view,'door_initial_angles',{}),layers={k:v.get() for k,v in view.layers.items()},assets=self.spatial_assets)
         self._studio_save_settings()
         self._spatial_sync_cad_lidar()
+
+    def _spatial_lm6_fixture_tick(self):
+        """Restore real placement on mode change; never start a SIM motion."""
+        view=getattr(self,'world3d',None)
+        if view is None:return
+        if self.real and hasattr(self,'_lm6_original_origin'):
+            view.cad_origin=self._lm6_original_origin
+            del self._lm6_original_origin
+            self._lm6_fixture_signature=None
 
     def _spatial_place_cell_at_lm6(self,config):
         """Migrate the cell pose so LM6 is the left-door hook approach station."""
         view=self.world3d
-        if config.get('assembly_version')=='lm6-wall-parallel-dd-mirrored-hook-20261102':return
+        if self.real:return
         node=getattr(self,'map',None)
         node=getattr(node,'nodes',{}).get('LM6') if node is not None else None
         if not isinstance(node,dict) or view.cad_asset is None:return
@@ -1251,8 +1270,9 @@ class SpatialMixin:
         handle_vertices=[p for face,material in zip(door['asset'].faces,door['asset'].face_materials) if material==36 for p in face]
         if not handle_vertices:return
         handle=tuple((min(p[i] for p in handle_vertices)+max(p[i] for p in handle_vertices))/2 for i in range(3))
-        state=self.current_state()
-        station_theta=float(state.get('theta',node.get('r',node.get('angle',0.))))
+        signature=(id(self.map),float(node['x']),float(node['y']),tuple(view.mount),id(view.cad_asset))
+        if not config.get('force') and getattr(self,'_lm6_fixture_signature',None)==signature:return
+        if not hasattr(self,'_lm6_original_origin'):self._lm6_original_origin=list(view.cad_origin)
         station_x=float(node.get('x',0.));station_y=float(node.get('y',0.))
         # Keep the enclosure front/door plane parallel to the horizontal upper
         # wall; the model stays north of the LM7 -> LM6 straight travel lane.
@@ -1271,7 +1291,8 @@ class SpatialMixin:
         view.cad_origin=[origin_x,origin_y,view.cad_origin[2],0.,0.,cad_theta]
         view.cad_doors_auto.set(False)
         self.log('3D',f'SIMPLE_WHOLE placed parallel to the upper wall for LM6: origin=({origin_x:.3f}, {origin_y:.3f}), yaw={math.degrees(cad_theta):.1f} deg; LM7-LM6 lane remains straight and clear.')
-        self._spatial_save()
+        self._lm6_fixture_signature=signature
+        view.cad_placement_confirmation=None
 
     def _spatial_sync_cad_lidar(self):
         """Project the placed CAD cross-section into SIM scan/collision walls."""

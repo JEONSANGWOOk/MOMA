@@ -82,3 +82,32 @@ class NavigationLocalizationTests(unittest.TestCase):
         c.query.side_effect=query
         with self.assertRaises(TimeoutError):prepare_navigation(c,Mock(),timeout=2.,clock=clock,sleep=sleep)
         self.assertEqual(c.command.call_count,1)
+
+    def test_bad_lidar_alignment_blocks_confirmation(self):
+        c,s,clock,sleep=self.setup_client();check=Mock(side_effect=ValueError('scan mismatch'))
+        with self.assertRaises(ValueError):prepare_navigation(c,Mock(),clock=clock,sleep=sleep,alignment_check=check)
+        self.assertEqual([call.args[0] for call in c.command.call_args_list],['relocate'])
+    def test_alignment_checked_before_and_after_confirmation(self):
+        c,s,clock,sleep=self.setup_client();checks=[]
+        def check(state):checks.append(c.command.call_count)
+        prepare_navigation(c,Mock(),clock=clock,sleep=sleep,alignment_check=check)
+        self.assertEqual(checks,[1,2])
+
+    def test_operator_selected_threshold_accepts_7994_without_faking_value(self):
+        c,s,clock,sleep=self.setup_client();s['confidence']=.7994
+        result=prepare_navigation(c,Mock(),clock=clock,sleep=sleep,minimum_confidence=.75)
+        self.assertEqual(result['confidence'],.7994)
+    def test_default_threshold_still_blocks_7994(self):
+        c,s,clock,sleep=self.setup_client();s['confidence']=.7994;progress=Mock()
+        with self.assertRaisesRegex(TimeoutError,'85%'):
+            prepare_navigation(c,Mock(),progress=progress,timeout=2,clock=clock,sleep=sleep)
+        self.assertEqual(c.command.call_count,1)
+        self.assertTrue(any('79.9%' in call.args[0] for call in progress.call_args_list))
+
+    def test_current_environment_79_percent_gate(self):
+        c,s,clock,sleep=self.setup_client();s['confidence']=.799
+        result=prepare_navigation(c,Mock(),clock=clock,sleep=sleep,minimum_confidence=.79)
+        self.assertEqual(result['confidence'],.799)
+        c,s,clock,sleep=self.setup_client();s['confidence']=.789
+        with self.assertRaises(TimeoutError):prepare_navigation(c,Mock(),timeout=2,clock=clock,sleep=sleep,minimum_confidence=.79)
+        self.assertEqual(c.command.call_count,1)

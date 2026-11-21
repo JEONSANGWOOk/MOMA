@@ -163,3 +163,89 @@ class DoorClearanceTests(unittest.TestCase):
             if deg<58:self.assertAlmostEqual(math.degrees(f.angles['left:1']),58)
         self.assertTrue(g.engaged)
         self.assertAlmostEqual(math.degrees(f.angles['left:1']),100,places=5)
+
+class OpeningTangentSyncTests(unittest.TestCase):
+    def test_radial_roller_travel_tracks_tangent_without_lag(self):
+        from seer_control.door_io7 import DoorIO7
+        from seer_control.door_feedback import SurfaceDoorFollower
+        f=SurfaceDoorFollower([dict(name='left:1',pivot=(0,0,0),sign=1,handle=(9,9,9),roller_plane_y=0.)])
+        f.angles['left:1']=math.radians(60)
+        g=DoorIO7(measured_rotation=True,roller_target=160)
+        phi=math.radians(60)+math.asin(f.roller_radius/.2)
+        def position(radius):return (radius*math.cos(phi),radius*math.sin(phi),.5)
+        g.roller_position=position(.2);g.roller_time=1.
+        roller=position(.25);target=g.roller_plane_target(f,'left:1',roller)
+        g.follow_roller_surface(f,'left:1',roller,1.05)
+        self.assertGreater(target,math.radians(60))
+        self.assertAlmostEqual(f.angles['left:1'],target)
+        # Reversing the radial approach cannot pull an opening door closed.
+        g.follow_roller_surface(f,'left:1',position(.2),1.1)
+        self.assertAlmostEqual(f.angles['left:1'],target)
+
+class OpeningCatchupTests(unittest.TestCase):
+    def test_hook_sample_above_fifteen_degrees_is_not_lost(self):
+        from seer_control.door_io7 import DoorIO7
+        from seer_control.door_feedback import SurfaceDoorFollower
+        from seer_control.geometry3d import point
+        f=SurfaceDoorFollower([dict(name='left:1',pivot=(0,0,0),sign=1,handle=(9,9,9))]);g=DoorIO7(measured_rotation=True)
+        def hook(deg):return point(transform(rpy=(0,0,math.radians(deg))),(.3,0,.4))
+        g.update(f,hook(0),None,transform(),0,True,'hook')
+        g.update(f,hook(16.3),None,transform(),.06,True,'hook')
+        first=math.degrees(f.angles['left:1']);self.assertGreater(first,0);self.assertLess(first,16.3)
+        for t in (.12,.18,.24):g.update(f,hook(16.3),None,transform(),t,True,'hook')
+        self.assertAlmostEqual(math.degrees(f.angles['left:1']),16.3)
+        g.update(f,hook(16.3),None,transform(),.3,False,'hook')
+        self.assertAlmostEqual(math.degrees(f.angles['left:1']),16.3)
+    def test_roller_gap_recovers_gradually_instead_of_freezing(self):
+        from seer_control.door_io7 import DoorIO7
+        from seer_control.door_feedback import SurfaceDoorFollower
+        from seer_control.geometry3d import point
+        f=SurfaceDoorFollower([dict(name='left:1',pivot=(0,0,0),sign=1,handle=(9,9,9),roller_plane_y=0.)])
+        f.angles['left:1']=math.radians(75);g=DoorIO7(measured_rotation=True,roller_target=160)
+        def roller(deg):return point(transform(rpy=(0,0,math.radians(deg))),(.3,f.roller_radius,.4))
+        g.roller_position=roller(75);g.roller_time=0
+        g.follow_roller_surface(f,'left:1',roller(98),.06)
+        self.assertGreater(math.degrees(f.angles['left:1']),75);self.assertLess(math.degrees(f.angles['left:1']),98)
+        for t in (.12,.18,.24):g.follow_roller_surface(f,'left:1',roller(98),t)
+        self.assertAlmostEqual(math.degrees(f.angles['left:1']),98)
+        g.follow_roller_surface(f,'left:1',roller(90),.3)
+        self.assertAlmostEqual(math.degrees(f.angles['left:1']),98)
+
+from seer_control.geometry3d import point
+
+class HookContactPlaneTests(unittest.TestCase):
+    def test_small_hook_penetration_corrected_only_during_latched_on(self):
+        from seer_control.door_feedback import SurfaceDoorFollower
+        from seer_control.door_io7 import DoorIO7
+        f=SurfaceDoorFollower([dict(name='left:1',pivot=(0,0,0),sign=-1,handle=(.3,.03,.4),hook_anchor=(.3,.03,.4))])
+        g=DoorIO7(measured_rotation=True);g.phase='hook';g.engaged=True
+        # A proposed leaf two degrees ahead of the hook must stop at contact.
+        f.angles['left:1']=math.radians(32)
+        tip=point(transform(rpy=(0,0,-math.radians(30))),(.3,.03,.4))
+        g.sync_hook_contact(f,tip)
+        self.assertAlmostEqual(math.degrees(f.angles['left:1']),30)
+    def test_large_misalignment_is_not_an_unbounded_angle_jump(self):
+        from seer_control.door_feedback import SurfaceDoorFollower
+        from seer_control.door_io7 import DoorIO7
+        f=SurfaceDoorFollower([dict(name='left:1',pivot=(0,0,0),sign=-1,handle=(.3,.03,.4),hook_anchor=(.3,.03,.4))])
+        g=DoorIO7(measured_rotation=True)
+        tip=point(transform(rpy=(0,0,-math.radians(30))),(.3,.03,.4))
+        g.sync_hook_contact(f,tip)
+        self.assertEqual(f.angles['left:1'],0.)
+
+    def test_contact_correction_cannot_pull_open_leaf_back(self):
+        from seer_control.door_feedback import SurfaceDoorFollower
+        from seer_control.door_io7 import DoorIO7
+        f=SurfaceDoorFollower([dict(name='left:1',pivot=(0,0,0),sign=-1,handle=(.3,.03,.4),hook_anchor=(.3,.03,.4))])
+        g=DoorIO7(measured_rotation=True);f.angles['left:1']=math.radians(32)
+        tip=point(transform(rpy=(0,0,-math.radians(30))),(.3,.03,.4))
+        g.sync_hook_contact(f,tip,minimum=math.radians(31))
+        self.assertAlmostEqual(math.degrees(f.angles['left:1']),31)
+    def test_off_release_does_not_apply_hook_contact_correction(self):
+        from unittest.mock import Mock
+        from seer_control.door_feedback import SurfaceDoorFollower
+        from seer_control.door_io7 import DoorIO7
+        f=SurfaceDoorFollower([dict(name='left:1',pivot=(0,0,0),sign=-1,handle=(.3,.03,.4),hook_anchor=(.3,.03,.4))])
+        g=DoorIO7(measured_rotation=True);g.phase='hook';g.engaged=True;g.sync_hook_contact=Mock()
+        g.update(f,(.3,.03,.4),None,transform(),1.,False,'hook')
+        g.sync_hook_contact.assert_not_called()

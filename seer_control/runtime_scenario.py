@@ -11,7 +11,7 @@ class RuntimeScenario:
         self.lock=threading.Lock();self.future=None;self.uncertain=False
         self.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def start(self,url,scenario="main2"):
-        if scenario not in ("main1","main2","main3"):raise ValueError("허용된 시나리오는 main1/main2/main3입니다.")
+        if scenario not in ("main1","main2","main3","main4"):raise ValueError("허용된 시나리오는 main1/main2/main3/main4입니다.")
         with self.lock:
             if self.uncertain:raise ValueError('실행 결과 미확정입니다. Runtime에서 실제 실행 상태를 확인하세요. 재전송하지 않습니다.')
             if self.future and not self.future.done():raise ValueError('Runtime 시나리오가 이미 실행 중입니다.')

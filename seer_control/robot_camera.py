@@ -102,30 +102,42 @@ def show_camera(app,url=None,on_close=None,webcam=None):
     win=tk.Toplevel(app);setattr(app,window_key,win)
     win.title('RealSense · MoMa 실시간 영상' if webcam is None else f'PC 웹캠 {webcam} · 실시간 영상');win.geometry('960x650');win.minsize(480,320);win.resizable(True,True)
     url=url or camera_url(app) if webcam is None else f'webcam:{webcam}'
-    ttk.Label(win,text='RealSense · 엔드이펙터 영상 수신' if webcam is None else 'PC 웹캠 · 영상 표시 전용').pack(pady=(8,2))
-    ttk.Label(win,text=url).pack()
-    controls=ttk.Frame(win);controls.pack(fill='x',padx=8,pady=6)
+    compact=webcam is None
+    if not compact:
+        ttk.Label(win,text='PC 웹캠 · 영상 표시 전용').pack(pady=(8,2))
+        ttk.Label(win,text=url).pack()
+    controls=ttk.Frame(win)
+    controls.pack(side='bottom' if compact else 'top',fill='x',padx=3 if compact else 8,pady=2 if compact else 6)
     always_on_top=tk.BooleanVar(win,value=False)
     ttk.Checkbutton(controls,text='항상 위',variable=always_on_top,
-        command=lambda:win.attributes('-topmost',always_on_top.get())).pack(side='right',padx=8)
-    window_size=tk.StringVar(value='960×650')
-    ttk.Label(controls,text='창 크기').pack(side='left')
-    sizes=ttk.Combobox(controls,textvariable=window_size,values=('640×480','960×650','1280×850'),state='readonly',width=10)
-    sizes.pack(side='left',padx=5)
-    sizes.bind('<<ComboboxSelected>>',lambda e:win.geometry(window_size.get().replace('×','x')))
+        command=lambda:win.attributes('-topmost',always_on_top.get())).pack(side='right',padx=4)
     zoom=tk.DoubleVar(value=1.);zoom_text=tk.StringVar(value='100%')
-    ttk.Button(controls,text='화면 맞춤',command=lambda:zoom.set(1.)).pack(side='left',padx=5)
-    ttk.Label(controls,text='확대').pack(side='left')
-    ttk.Scale(controls,from_=.25,to=3.,variable=zoom).pack(side='left',fill='x',expand=True,padx=5)
-    ttk.Label(controls,textvariable=zoom_text,width=5).pack(side='left')
-    area=ttk.Frame(win);area.pack(fill='both',expand=True,padx=8,pady=4)
+    if not compact:
+        window_size=tk.StringVar(value='960×650')
+        ttk.Label(controls,text='창 크기').pack(side='left')
+        sizes=ttk.Combobox(controls,textvariable=window_size,values=('640×480','960×650','1280×850'),state='readonly',width=10)
+        sizes.pack(side='left',padx=5)
+        sizes.bind('<<ComboboxSelected>>',lambda e:win.geometry(window_size.get().replace('×','x')))
+    ttk.Button(controls,text='맞춤' if compact else '화면 맞춤',width=5 if compact else 10,
+               command=lambda:zoom.set(1.)).pack(side='right' if compact else 'left',padx=3)
+    if not compact:
+        ttk.Label(controls,text='확대').pack(side='left')
+        ttk.Scale(controls,from_=.25,to=3.,variable=zoom).pack(side='left',fill='x',expand=True,padx=5)
+        ttk.Label(controls,textvariable=zoom_text,width=5).pack(side='left')
+    area=ttk.Frame(win);area.pack(fill='both',expand=True,padx=0 if compact else 8,pady=0 if compact else 4)
     area.rowconfigure(0,weight=1);area.columnconfigure(0,weight=1)
     canvas=tk.Canvas(area,bg='#111820',highlightthickness=0);canvas.grid(row=0,column=0,sticky='nsew')
     vertical=ttk.Scrollbar(area,orient='vertical',command=canvas.yview);vertical.grid(row=0,column=1,sticky='ns')
     horizontal=ttk.Scrollbar(area,orient='horizontal',command=canvas.xview);horizontal.grid(row=1,column=0,sticky='ew')
+    if compact:
+        vertical.grid_remove();horizontal.grid_remove()
+        canvas.bind('<ButtonPress-1>',lambda e:canvas.scan_mark(e.x,e.y))
+        canvas.bind('<B1-Motion>',lambda e:canvas.scan_dragto(e.x,e.y,gain=1))
     canvas.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set)
     canvas.bind('<MouseWheel>',lambda e:zoom.set(max(.25,min(3.,zoom.get()*(1.1 if e.delta>0 else 1/1.1)))))
-    status=tk.StringVar(value='영상 연결 중…');ttk.Label(win,textvariable=status).pack(pady=(0,8))
+    status=tk.StringVar(value='영상 연결 중…')
+    if not compact:ttk.Label(win,textvariable=status).pack(pady=(0,8))
+    else:canvas.create_text(16,16,anchor='nw',text='영상 연결 중…',fill='#ccd6df',tags='waiting')
     stream=CameraStream(url) if webcam is None else WebcamStream(webcam)
     if webcam is not None:
         # Reuse the web server capture when it already owns this USB camera.
@@ -163,7 +175,10 @@ def show_camera(app,url=None,on_close=None,webcam=None):
                 canvas.delete('offline');canvas.create_text(16,16,anchor='nw',text='영상 지연 / 재연결 중',fill='#ffb44d',tags='offline')
                 status.set(f'마지막 수신 {age:.1f}초 전 · {error or "영상 대기"}')
             else:status.set(f'실시간 · {frame.width}×{frame.height} · 수신 {age:.1f}초 전')
-        else:status.set('연결 대기 · '+error)
+        else:
+            status.set('연결 대기 · '+error)
+            if compact:
+                canvas.delete('waiting');canvas.create_text(16,16,anchor='nw',text='영상 연결 대기'+(' · '+error if error else ''),fill='#ffb44d',tags='waiting')
         job=win.after(50,tick)
     def close():
         nonlocal closed

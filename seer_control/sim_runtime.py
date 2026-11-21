@@ -26,7 +26,7 @@ def sim_programs(config):
 class SimScenario:
     def __init__(self,app):self.app=app;self.future=None;self.uncertain=False
     def start(self,url='',scenario='main2'):
-        if scenario not in ('main1','main2','main3'):raise ValueError('main1/main2/main3만 지원합니다.')
+        if scenario not in ('main1','main2','main3','main4'):raise ValueError('main1/main2/main3/main4만 지원합니다.')
         app=self.app
         if app.real:raise ValueError('SIM 실행 중 실기 모드로 바뀌었습니다.')
         if self.future and not self.future.done():raise ValueError('SIM 시나리오가 실행 중입니다.')
@@ -67,7 +67,7 @@ class SimScenario:
 class SimDepartureLink:
     def __init__(self,app,scenario):
         self.app=app;self.sim=app.sim;self.scenario=scenario;self.events=queue.Queue()
-        self.stop=threading.Event();self.active=False;self.thread=SimpleNamespace(is_alive=lambda:self.active)
+        self.stop=threading.Event();self.active=False;self.success=False;self.thread=SimpleNamespace(is_alive=lambda:self.active)
         self.started=None;self.fsm=DepartureState();self.arm_future=None;self.name=None;self.pending=False;self.due=None
     def start(self):
         app=self.app
@@ -78,8 +78,10 @@ class SimDepartureLink:
         if self.sim.route or abs(s.speed)>.01 or math.hypot(s.x-n['x'],s.y-n['y'])>.18:raise ValueError('SIM 로봇을 LM2에 정지시킨 뒤 실행하세요.')
         if getattr(app,'sim_scenario_source','recording')=='recording':
             from .offline_scene import archive_for
-            for name in ('main2','main3'):archive_for(app).load(name)
-        else:sim_programs(app.arm_dev_config)
+            for name in ('main2','main3','main4'):archive_for(app).load(name)
+        else:
+            config=sim_programs(app.arm_dev_config)
+            if 'main4' not in config.get('programs',{}):raise ValueError('SIM main4 프로그램을 먼저 등록하세요.')
         self.active=True;self.started=time.monotonic()
         app.target.set('LM1');app.navigate()
         if not self.sim.route:self.active=False;raise ValueError('SIM LM1 이동 요청이 시작되지 않았습니다.')
@@ -94,9 +96,14 @@ class SimDepartureLink:
             if self.arm_future and self.arm_future.done() and self.arm_future.exception():raise ValueError(str(self.arm_future.exception()))
             if self.name=='main3' and self.arm_future.done():
                 if self.sim.state.stopped:raise ValueError('SIM 비상정지 · LM2 복귀 차단')
+                self.arm_future=self.scenario.start('','main4');self.name='main4'
                 app.target.set('LM2');app.navigate()
                 if not self.sim.route:raise ValueError('SIM LM2 복귀 요청이 시작되지 않았습니다.')
-                self.finish('SIM main3 완료 · LM2 복귀 이동 시작');return
+                self.events.put(('status','SIM main4 실행 + LM2 복귀 이동 시작'))
+                app.after(50,self.tick);return
+            if self.name=='main4':
+                if self.arm_future.done():self.finish('SIM main4 완료 · LM2 복귀 도착 확인 대기');return
+                app.after(50,self.tick);return
             s=self.sim.state
             if s.stopped:raise ValueError('SIM 비상정지 · 후속 실행 차단')
             status=2 if self.sim.route else 4 if s.last_node=='LM1' else 6
@@ -112,4 +119,4 @@ class SimDepartureLink:
             app.after(50,self.tick)
         except Exception as error:self.finish(str(error),True)
     def finish(self,message,error=False):
-        self.active=False;self.events.put(('error' if error else 'status',message))
+        self.active=False;self.success=not error;self.events.put(('error' if error else 'status',message))

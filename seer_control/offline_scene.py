@@ -40,7 +40,7 @@ class ScenarioArchive:
     def __init__(self,folder):
         self.folder=Path(folder);self.lock=threading.Lock();self.active=None;self.frames=[];self.started=0.;self.metadata={}
     def path(self,name):
-        if name not in ('main1','main2','main3'):raise ValueError('Unsupported scenario')
+        if name not in ('main1','main2','main3','main4'):raise ValueError('Unsupported scenario')
         return self.folder/(name+'.json')
     def begin(self,name):
         with self.lock:self.active=name;self.frames=[];self.started=time.monotonic();self.metadata={}
@@ -80,7 +80,7 @@ class ScenarioArchive:
 
 
 def validate_recording(data,name=None):
-    if data.get('format')!='moma-offline-replay-v1' or data.get('scenario') not in ('main1','main2','main3'):raise ValueError('오프라인 기록 형식 오류')
+    if data.get('format')!='moma-offline-replay-v1' or data.get('scenario') not in ('main1','main2','main3','main4'):raise ValueError('오프라인 기록 형식 오류')
     if name and data['scenario']!=name:raise ValueError('시나리오 이름 불일치')
     frames=data.get('frames',[])
     if not 2<=len(frames)<=36000:raise ValueError('기록 프레임 수 오류')

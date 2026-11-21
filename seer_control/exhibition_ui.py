@@ -69,6 +69,7 @@ def toggle(app):
     app.exhibit_status.pack(side='left',padx=20)
     app.button(bar,'일반 화면',lambda:toggle(app)).pack(side='right',padx=(4,12))
     app.button(bar,'전체 화면',lambda:fullscreen(app)).pack(side='right',padx=4)
+    app.button(bar,'Isaac Sim 연결',app.show_isaac_connection,BLUE).pack(side='right',padx=4)
     app.button(bar,'■ 정지',lambda:app.action('stop'),RED).pack(side='right',padx=4)
     def run_link():
         from .departure_link import show_departure_link

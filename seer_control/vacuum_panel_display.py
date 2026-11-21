@@ -4,10 +4,14 @@ from .geometry3d import multiply,transform
 
 class VacuumPanelDisplay:
     def __init__(self):
-        self.matrix=None;self.attached=False;self.falling=False;self.velocity=0.;self.status='IO 수신 대기'
-    def update(self,on,cup,initial,size,dt,floor_z=0.):
+        self.support_id=None;self.matrix=None;self.attached=False;self.falling=False;self.velocity=0.;self.status='IO 수신 대기'
+    def update(self,on,cup,initial,size,dt,floor_z=0.,supports=()):
         if self.matrix is None:self.matrix=[list(row) for row in initial]
+        supports={entry['id']:entry for entry in supports}
+        if not self.attached and self.support_id in supports:
+            self.matrix=[list(row) for row in multiply(supports[self.support_id]['matrix'],transform((0,0,size[2]/2)))]
         if on is True and cup is not None:
+            self.support_id=None
             self.attached=True;self.falling=False;self.velocity=0.
             self.matrix=[list(row) for row in multiply(cup,transform((0,0,size[2]/2)))]
             self.status='베큠 ON · 부착 표시 (흡착 검증 아님)'
@@ -19,10 +23,16 @@ class VacuumPanelDisplay:
                 from .arm_physics import inverse
                 from .geometry3d import point
                 local=point(inverse(initial),tuple(self.matrix[i][3] for i in range(3)))
-                if abs(local[0])<=.20 and abs(local[1])<=.15 and -.03<=local[2]<=.20:
+                for key,support in supports.items():
+                    contact=point(inverse(support['matrix']),tuple(self.matrix[i][3] for i in range(3)))
+                    if abs(contact[0])<=support['size'][0]/2 and abs(contact[1])<=support['size'][1]/2 and -.025<=contact[2]<=.04:
+                        self.support_id=key;self.falling=False
+                        self.matrix=[list(row) for row in multiply(support['matrix'],transform((0,0,size[2]/2)))]
+                        break
+                if self.support_id is None and abs(local[0])<=.20 and abs(local[1])<=.15 and -.03<=local[2]<=.20:
                     self.matrix=[list(row) for row in multiply(initial,transform((local[0],local[1],0.)))]
                     self.falling=False
-            self.attached=False;self.status='베큠 OFF · 분리'
+            self.attached=False;self.status='베큠 OFF · 트레이 안착' if self.support_id is not None else '베큠 OFF · 분리'
         elif on is None:
             self.status='IO 미수신 · 마지막 부착 상태 유지'
             if self.attached and cup is not None:self.matrix=[list(row) for row in multiply(cup,transform((0,0,size[2]/2)))]

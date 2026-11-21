@@ -17,7 +17,7 @@ class DoorFollower:
 
     def handle(self,name):
         d=self.doors[name];a=self.angles[name]*d['sign'];c,s=math.cos(a),math.sin(a)
-        p,h=d['pivot'],d['handle'];x,y=h[0]-p[0],h[1]-p[1]
+        p,h=d['pivot'],d.get('hook_anchor',d['handle']);x,y=h[0]-p[0],h[1]-p[1]
         return p[0]+c*x-s*y,p[1]+s*x+c*y,h[2]
 
     def update(self, tip, now):

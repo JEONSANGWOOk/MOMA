@@ -319,6 +319,8 @@ class Console(UIScaleMixin, OperatorMixin, VoiceMixin, GamepadMixin, SpatialMixi
         self.connection_diagnostics_button=self.button(bar, '연결 설정 / 진단', lambda:self.tabs.select(self.settings_page));self.connection_diagnostics_button.pack(side='right', padx=10)
         self.robot_pull_button=self.button(bar,'로봇 지도 받기',self.pull_robot_map,BLUE);self.robot_pull_button.pack(side='left',padx=5)
         self.manual_reloc_button=self.button(bar,'수동 재배치',self.show_manual_relocation,ORANGE);self.manual_reloc_button.pack(side='left',padx=5)
+        from .runtime_tracking import show as show_tracking
+        self.button(bar,'Tracking 설정',lambda:show_tracking(self),BLUE).pack(side='left',padx=5)
         self.connection_text = self.label(bar, 'DEMO 연결됨 · TCP 전송 없음', 9, MUTED)
         self.connection_text.pack(side='left', padx=10)
         self.cards = {}
@@ -2690,6 +2692,9 @@ class Console(UIScaleMixin, OperatorMixin, VoiceMixin, GamepadMixin, SpatialMixi
             for px,py in cloud[::sample_step]:
                 x,y=self.xy(px,py)
                 c.create_oval(x-dot,y-dot,x+dot,y+dot,fill='#3f4750',outline='')
+            from .map_outline import large_obstacle_outline
+            for a,b in large_obstacle_outline(self.map):
+                c.create_line(*self.xy(*a),*self.xy(*b),fill='#303e4b',width=3)
             for x1,y1,x2,y2 in self.map.walls:
                 c.create_line(*self.xy(x1,y1),*self.xy(x2,y2),fill='#3f4750',width=5)
         if self.layers.get('영역') is not None and self.layers['영역'].get():
@@ -4894,6 +4899,7 @@ class Console(UIScaleMixin, OperatorMixin, VoiceMixin, GamepadMixin, SpatialMixi
             if now-self.last_scan>.2:
                 if hasattr(self,'_spatial_sync_cad_lidar'):self._spatial_sync_cad_lidar()
                 self.scan_points=self.sim.scan();self.last_scan=now
+        self._spatial_lm6_fixture_tick()
         self._studio_tick(now,dt)
         state=self.current_state() if self.connected else {}
         node_progress=self._update_location_display(state,now)
@@ -4932,7 +4938,7 @@ class Console(UIScaleMixin, OperatorMixin, VoiceMixin, GamepadMixin, SpatialMixi
             self.save_last_pose()
         self._spatial_publish_door_state()
         period=17 if self.view_mode.get()=='3D' and self.tabs.select()==str(self.operation_page) else 100
-        self.after(max(10,round(period-(time.monotonic()-now)*1000)),self.tick)
+        self.after(max(1,round(period-(time.monotonic()-now)*1000)),self.tick)
 
     def close(self):
         from .moma_vision_ui import close_panel

@@ -6,3 +6,5 @@ opencv-python>=4.10,<5
 
 # Batched full-resolution geometry/normal packing
 numpy>=1.26,<3
+
+scipy>=1.11,<2
