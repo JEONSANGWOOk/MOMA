@@ -4,7 +4,7 @@ from pathlib import Path
 from seer_control.smap import load_smap_data, build_smap_from_model, make_path_record
 from seer_control.live import SeerClient
 from seer_control.transport import HEADER
-from test_core import FragmentedSocket
+from tests.test_core import FragmentedSocket
 ROOT=Path(__file__).resolve().parents[1]
 
 class SmapEditTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class SmapEditTests(unittest.TestCase):
 
 class UploadApiTests(unittest.TestCase):
     def test_upload_map_4010_sends_whole_smap(self):
-        profile=json.loads((ROOT/'config/api_profile.json').read_text())
+        profile=json.loads((ROOT/'config/api_profile.json').read_text(encoding='utf-8'))
         client=SeerClient('localhost',profile)
         body={'ret_code':0}
         data=json.dumps(body).encode()

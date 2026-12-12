@@ -1,4 +1,5 @@
 import base64,copy,json,math,tempfile,unittest
+import importlib.util
 from pathlib import Path
 try:
     import cv2
@@ -52,6 +53,8 @@ class HandleVisionTests(unittest.TestCase):
         point=[14,-8,32];pixel=project([point],self.board,self.camera)[0]
         self.assertLess(math.dist(point,plane_point(pixel,self.board,self.camera,32)),1e-6)
 
+    @unittest.skipUnless(importlib.util.find_spec('pyrealsense2') is not None,
+                         'Requires pyrealsense2 from requirements-vision.txt')
     def test_real_d455_inverse_brown_matches_sdk_and_recovers_plane(self):
         self.camera=dict(matrix=[[380.63,0,323.2],[0,380.31,238.48],[0,0,1]],distortion=[-.06122,.07405,-.0004256,-.0001698,-.02369],model='inverse_brown_conrady')
         point=[120,-75,32];pixel=project([point],self.board,self.camera)[0]

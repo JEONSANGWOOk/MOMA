@@ -12,7 +12,7 @@ SIM 우회는 장애물 뒤의 가까운 안전 지점에서 기존 직선·곡�
 
 [한국어 사용 설명](README_KO.md) · [최종 변경 사항](RELEASE_NOTES_KO.md) · [검증 기록](TEST_RESULTS.txt)
 
-Windows: Python 3.10 이상(Tcl/Tk 포함)을 설치한 뒤 `run_windows.bat`을 실행하세요. 기본 앱은 Python 표준 라이브러리만 사용합니다. Linux에서는 Tcl/Tk 설치 후 `run_linux.sh`를 사용합니다.
+Windows: Python 3.10 이상(Tcl/Tk 포함)을 설치한 뒤 `run_windows.bat`을 실행하세요. 기본 앱의 의존성은 `requirements.txt`에 있으며 Pillow를 포함합니다. Linux에서는 Tcl/Tk 설치 후 `run_linux.sh`를 사용합니다.
 
 2D/3D 지도와 경로 편집, SEER AMR SIM/실기 제어, 미션, FAIRINO FR5 공식 SDK 제어와 시각화, DualSense CFI-ZCT1G 수동 조종과 SIM 벽 충돌·장애물 우회를 제공합니다. [FR5 연결 / ROS 안내](docs/FR5_API_KO.md)를 참고하세요.
 
@@ -23,5 +23,8 @@ Windows: Python 3.10 이상(Tcl/Tk 포함)을 설치한 뒤 `run_windows.bat`을
 단위 테스트:
 
 ```powershell
-py -3 -X utf8 -m unittest discover -s tests
+python -m pip install -r requirements.txt -r web_control/requirements.txt
+python -m unittest discover -s tests
 ```
+
+D455 비전 테스트 환경 설치와 선택 의존성 안내는 [한국어 테스트 안내](README_KO.md#테스트)를 참고하세요.

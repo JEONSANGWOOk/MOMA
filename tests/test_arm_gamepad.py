@@ -8,7 +8,7 @@ from seer_control.geometry3d import RobotDescription
 from seer_control.fairino_api import SDKEngine
 from seer_control.gamepad import PadGate,Sample,pov_buttons
 from seer_control.gamepad_ui import GamepadMixin
-from test_fairino import FakeRobot,config
+from tests.test_fairino import FakeRobot,config
 ROOT=Path(__file__).resolve().parents[1]
 def arm():
  s=ArmSimulator(RobotDescription.load(ROOT/'examples/fairino_fr5.urdf'));s.set_joints([math.radians(x) for x in (0,-90,90,-90,-90,0)]);return s

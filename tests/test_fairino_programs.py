@@ -1,7 +1,7 @@
 import copy,time,unittest
 from unittest.mock import Mock
-from test_fairino import FakeRobot,config
-import test_fairino as fixtures
+from tests.test_fairino import FakeRobot,config
+from tests import test_fairino as fixtures
 from seer_control.fairino_api import SDKEngine,validate
 from seer_control.fairino_programs import template,program_actions,expand_actions,library,validate_programs
 

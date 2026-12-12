@@ -82,7 +82,7 @@ class TransportTests(unittest.TestCase):
         body=json.dumps({'x':3500}).encode()
         return HEADER.pack(0x5a,1,sequence,len(body) if length is None else length,kind,b'\0'*6)+body
     def test_default_blocked(self):
-        profile=json.loads((ROOT/'config/api_profile.json').read_text())
+        profile=json.loads((ROOT/'config/api_profile.json').read_text(encoding='utf-8'))
         profile['verified']=False
         with self.assertRaises(ValueError):ReadOnlyClient('127.0.0.1',profile)
     def test_fragmentation_mapping(self):

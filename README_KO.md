@@ -127,9 +127,21 @@ Mini PC
 AMR가 목표 LM에 도착한 뒤 로봇팔 작업을 실행하는 인터록(AMR 정지/도착 확인 → arm enable → arm task → arm safe pose → AMR next move)을 다음 단계에서 연결하는 구조입니다.
 
 ## 테스트
-- Python compile PASS
-- Unit tests: 45/45 PASS
-- GUI smoke test PASS (simulation)
+저장소 루트에서 실행하세요. 테스트 파일은 UTF-8로 읽으며 별도의 인코딩 옵션 없이 실행할 수 있습니다.
+
+```powershell
+python -m unittest discover -s tests
+```
+
+비전 테스트에는 `requirements-vision.txt`의 선택 의존성이 필요합니다. 설치되지 않은 선택 기능의 테스트는 건너뜁니다.
+
+```powershell
+python -m venv .venv-vision
+.\.venv-vision\Scripts\python -m pip install -r requirements.txt -r requirements-vision.txt -r web_control/requirements.txt
+.\.venv-vision\Scripts\python -m unittest discover -s tests
+```
+
+과거 검증 결과는 `TEST_RESULTS.txt`와 `TEST_RESULTS_KO.md`를 참고하세요. 현재 결과는 위 명령으로 확인하세요. 단위 테스트 통과는 실제 로봇의 동작 검증을 의미하지 않습니다.
 
 실제 SEER 펌웨어에서 4010/2022 맵 갱신 동작은 현장 실기 로그로 최종 확인이 필요합니다. 실패 시 이벤트 로그의 `MAP_PUSH` / `ERROR` 항목을 그대로 전달해 주세요.
 

@@ -16,7 +16,7 @@ class VisualModels(unittest.TestCase):
   colors={color for rows in asset.links.values() for faces,local,color in rows}
   self.assertGreaterEqual(len(colors),7)
  def test_estimated_extrinsics_not_measured(self):
-  data=json.loads((ROOT/'models/seer_sba400eu_description/config/model.json').read_text())
+  data=json.loads((ROOT/'models/seer_sba400eu_description/config/model.json').read_text(encoding='utf-8'))
   self.assertEqual(data['dimensions_m'],[.9582,.6314,.182])
   self.assertFalse(data['factory_cad'])
   self.assertTrue(all(not p['verified'] for p in data['extrinsics']))
@@ -40,5 +40,5 @@ class VisualModels(unittest.TestCase):
   self.assertAlmostEqual(poses['arm_mount_link'][0][3],.34)
   self.assertAlmostEqual(poses['arm_mount_link'][2][3],.626)
   self.assertGreater(len(asset.links['electrical_cabinet_link']),100)
-  meta=json.loads((ROOT/'models/seer_sba400eu_description/config/mobile_manipulator.json').read_text())
+  meta=json.loads((ROOT/'models/seer_sba400eu_description/config/mobile_manipulator.json').read_text(encoding='utf-8'))
   self.assertTrue(meta['estimated']);self.assertEqual(meta['service_side'],'+Y')

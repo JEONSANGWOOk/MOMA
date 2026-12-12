@@ -4,10 +4,10 @@ from unittest.mock import patch
 from seer_control.live import SeerClient
 from seer_control.smap import load_smap
 from seer_control.transport import HEADER
-from test_core import FragmentedSocket
+from tests.test_core import FragmentedSocket
 ROOT=Path(__file__).resolve().parents[1]
 class LiveTests(unittest.TestCase):
-    def setUp(self):self.client=SeerClient('localhost',json.loads((ROOT/'config/api_profile.json').read_text()))
+    def setUp(self):self.client=SeerClient('localhost',json.loads((ROOT/'config/api_profile.json').read_text(encoding='utf-8')))
     def response(self,api,body):
         data=json.dumps(body).encode();return FragmentedSocket(HEADER.pack(0x5a,1,1,len(data),api+10000,b'\0'*6)+data)
     def test_empty_request_and_units(self):
@@ -81,7 +81,7 @@ class LiveTests(unittest.TestCase):
 
 class ManualMotionTests(unittest.TestCase):
     def setUp(self):
-        self.client=SeerClient('localhost',json.loads((ROOT/'config/api_profile.json').read_text()))
+        self.client=SeerClient('localhost',json.loads((ROOT/'config/api_profile.json').read_text(encoding='utf-8')))
     def response(self,api,body):
         data=json.dumps(body).encode();return FragmentedSocket(HEADER.pack(0x5a,1,1,len(data),api+10000,b'\0'*6)+data)
     def test_open_loop_motion_2010(self):

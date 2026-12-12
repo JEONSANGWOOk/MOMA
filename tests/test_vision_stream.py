@@ -15,7 +15,7 @@ class StreamTests(unittest.TestCase):
                 result=read_frame(log,live,now=stamp)
                 self.assertEqual(result['timestamp'],stamp)
                 self.assertEqual(result['board']['value'],'servo')
-            self.assertEqual(json.loads(log.read_text())['timestamp'],100)
+            self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['timestamp'],100)
 
     def test_fresh_invalid_live_frame_never_falls_back_to_valid_archive(self):
         with tempfile.TemporaryDirectory() as folder:
