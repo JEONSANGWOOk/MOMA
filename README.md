@@ -1,5 +1,7 @@
 # MOMA
 
+[MoMa·S20·M20 개발 현황과 로드맵](https://github.com/JEONSANGWOOk/share-s20-navigation/blob/main/docs/MOMA-S20-M20-DEVELOPMENT-2026-12-12-KO.md)
+
 New SIM detections receive stable TRK IDs, observed trails and dynamic/static labels in 2D/3D. Known fixed map objects are excluded; lost tracks keep their last observed position for 30 seconds.
 
 Automatic obstacle mode estimates motion from SIM world-position history, with dynamic/static/unknown scenarios and individual obstacle overrides. Real LiDAR classification and controller navigation are not changed.
