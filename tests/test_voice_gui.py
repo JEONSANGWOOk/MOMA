@@ -1,3 +1,4 @@
+import gc
 import tkinter as tk
 from tkinter import ttk,filedialog
 import unittest
@@ -7,6 +8,11 @@ from seer_control.voice_gui import GuiRegistry,chosen_file
 from seer_control.voice_commands import validate_command,ground_command,command_schema
 
 class GuiTests(unittest.TestCase):
+ @classmethod
+ def tearDownClass(cls):
+  # Finalize Tcl objects on their owning thread before later tests start workers.
+  gc.collect()
+
  def setUp(self):
   self.app=tk.Tk();self.app.withdraw();self.app.voice_real=tk.BooleanVar(value=False)
   self.frame=ttk.Frame(self.app);self.frame.pack();self.called=Mock();self.button=ttk.Button(self.frame,text='지도 맞춤',command=self.called);self.button.pack()

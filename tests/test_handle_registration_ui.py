@@ -1,4 +1,4 @@
-import base64,io,json,tempfile,time,unittest
+import base64,gc,io,json,tempfile,time,unittest
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
@@ -8,6 +8,11 @@ from seer_control.vision_stream import publish_frame
 
 
 class RegistrationTests(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        # Tk widget and image reference cycles must be collected on the Tk thread.
+        gc.collect()
+
     def setUp(self):
         try:self.root=tk.Tk();self.root.withdraw()
         except tk.TclError as exc:self.skipTest(str(exc))
